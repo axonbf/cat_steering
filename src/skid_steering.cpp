@@ -84,6 +84,10 @@ class Skid_Steering : public rclcpp::Node
     this->declare_parameter("Track_width", 0.28, param_desc); // float trackWith_ = 0.28; // 28 [cm]
     param_desc.description = "Drag factor to be used for the calculation of the linear speed as Vx = Vl + Vr / (2*Drag_factor). It should never be 0.0";
     this->declare_parameter("Drag_factor", 1.0, param_desc); 
+    param_desc.description = "Minimum turning radius which in theory could be almost 0, but for better handling we canuse 1cm";
+    this->declare_parameter("Min_radious", 0.01, param_desc); // min_radius_ = 0.01;
+    param_desc.description = "Max curvater. Curvature = 1000/radious. Where radious is in [m]. This is useful since we can start with cero curvature which is straight line.";
+    this->declare_parameter("Max_curvature", 100000.0, param_desc);  // max_curvature_ = 100000; // 1000/radious
 
     auto cmd_vel_callback =
     [this](geometry_msgs::msg::Twist msg) -> void{
@@ -97,7 +101,8 @@ class Skid_Steering : public rclcpp::Node
             // from RC_In to Servo remapping ->  RC(1050 - 1950) Servo(1100 - 1950)
             // y = m*x + c; if x = 1500; y = 1500; 
 
-            set_differential_steering_skid(msg.linear.x*max_linear_speed_, msg.angular.z*max_angular_speed_); 
+            //set_differential_steering_skid(msg.linear.x*max_linear_speed_, msg.angular.z*max_angular_speed_); 
+            set_speed_and_curvature_skid(msg.linear.x*max_linear_speed_, msg.angular.z*max_curvature_); 
           }
           if(str_mode == 1){ //gamepad paddle
             uint16_t rc_left  = (uint16_t)((fabs(gamepad.axes[1])<0.01 ? 0 : gamepad.axes[1])*450 + 1500);
@@ -132,6 +137,8 @@ class Skid_Steering : public rclcpp::Node
       //RCLCPP_INFO(this->get_logger(), "Vx_l(Kv*Volt*servo_l): %f(%f*%f*%f); Vx_r(Kv*Volt*servo_r): %f(%f*%f*%f)", th_Vl, Kv_left, battery_voltage, servo_left_percent, th_Vr, Kv_right, battery_voltage, servo_right_percent);
       //RCLCPP_INFO(this->get_logger(), "servo_left: %d; servo_right: %d; battery_voltage: %f; rpm_left: %f; rpm_right: %f; th_Vx_l: %f; th_Vx_r: %f; th_curvature_: %f; th_radius_: %f; diameter: %f ",servo_raw_left, servo_raw_right, battery_voltage, th_motor_rpm_left_, th_motor_rpm_right_, th_Vx_l, th_Vx_r, th_curvature_,th_radius_,2*th_radius_);
       /**/
+      get_parameter("Max_curvature", max_curvature_); 
+      get_parameter("Min_radious", min_radius_);
     };
 
     auto timer_callback =
@@ -250,6 +257,7 @@ class Skid_Steering : public rclcpp::Node
     double_t th_veh_angular_speed(void);
     void     set_differential_steering_skid(double_t linear_speed, double_t angular_speed);
     void         set_speed_and_radious_skid(double_t linear_speed, double_t radious);
+    void         set_speed_and_curvature_skid(double_t linear_speed, double_t curvature);
     uint16_t left_speed_2_rc(double_t left_speed);
     uint16_t rith_speed_2_rc(double_t righ_speed);
 
@@ -337,6 +345,8 @@ class Skid_Steering : public rclcpp::Node
 
   float_t max_linear_speed_ {};
   float_t max_angular_speed_{}; 
+  float_t min_radius_{};
+  float_t max_curvature_{};
 
   float_t th_Vx_l{};
   float_t th_Vx_r{};
@@ -396,7 +406,8 @@ class Skid_Steering : public rclcpp::Node
                           ? this->get_parameter("Kv_right").as_double()*this->get_parameter("Min_voltage").as_double() /60*( (1-this->get_parameter("Th_slip").as_double())* this->get_parameter("Prop_p").as_double() ) 
                           : this->get_parameter("Kv_left").as_double()* this->get_parameter("Min_voltage").as_double() /60*(  (1-this->get_parameter("Th_slip").as_double())* this->get_parameter("Prop_p").as_double() ));
     max_angular_speed_  = 2*max_linear_speed_/this->get_parameter("Track_width").as_double() ; // 2*Vx/radius FixME, I am producing up to 5 times the linear speed
-
+    min_radius_         = 0.05; // [m];
+    max_curvature_      = 1000/min_radius_; // [1/km]
   }
 
   double_t servo2percent_left (uint16_t rc_in_left)
@@ -680,6 +691,13 @@ class Skid_Steering : public rclcpp::Node
   
   void set_speed_and_radious_skid(double_t linear_speed, double_t radious)
   {
+    double_t angular_speed = linear_speed/radious;
+    set_differential_steering_skid(linear_speed, angular_speed);
+  }
+
+  void set_speed_and_curvature_skid(double_t linear_speed, double_t curvature)
+  {
+    double_t radious = 1000/curvature;
     double_t angular_speed = linear_speed/radious;
     set_differential_steering_skid(linear_speed, angular_speed);
   }

@@ -10,6 +10,7 @@
 #include <mavros_msgs/msg/vfr_hud.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <std_msgs/msg/float64.hpp>
+#include <std_msgs/msg/float64_multi_array.hpp>
 #include <sensor_msgs/msg/joy.hpp>
 #include <sensor_msgs/msg/battery_state.hpp>
 #include <sensor_msgs/msg/imu.hpp>
@@ -261,6 +262,13 @@ class Skid_Steering : public rclcpp::Node
     uint16_t left_speed_2_rc(double_t left_speed);
     uint16_t rith_speed_2_rc(double_t righ_speed);
 
+    // Lambda, Drag Factor and Instance Center of Rotation Factor ICRx
+    double_t calculate_drag_factor(double_t lambda);
+    double_t calculate_ICR_x_factor(double_t lambda);
+    double_t get_lambda(void);
+    double_t get_drag_factor(void);
+    double_t get_ICR_x(void);
+
     // Publishers
     rc_override_pub_  = this->create_publisher<mavros_msgs::msg::OverrideRCIn>("mavros/rc/override",10);
     th_curvature_pub_ = this->create_publisher<std_msgs::msg::Float64>("cat/th_curvature",10);
@@ -277,6 +285,7 @@ class Skid_Steering : public rclcpp::Node
     set_Vr_pub_        = this->create_publisher<std_msgs::msg::Float64>("cat/set_Vr",10);
     is_radius_pub_     = this->create_publisher<std_msgs::msg::Float64>("cat/is_radius",10);
     is_curvature_pub_  = this->create_publisher<std_msgs::msg::Float64>("cat/is_curvature",10);
+    lambda_co_pub_     = this->create_publisher<std_msgs::msg::Float64MultiArray>("cat/lambda_and_co",10);
 
     // Services
     client_get_parameters_       = this->create_client<rcl_interfaces::srv::GetParameters>("mavros/param/get_parameters");
@@ -315,6 +324,7 @@ class Skid_Steering : public rclcpp::Node
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr set_Vr_pub_; // set_Vr
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr is_radius_pub_; // is_radius
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr is_curvature_pub_; // is_curvature
+  rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr lambda_co_pub_;
   
   rclcpp::Client<rcl_interfaces::srv::GetParameters>::SharedPtr client_get_parameters_; // td_srvs::srv::SetBoll>::SharedPtr client_;
   rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedPtr client_set_parameters_; // td_srvs::srv::SetBoll>::SharedPtr client_;
@@ -365,6 +375,10 @@ class Skid_Steering : public rclcpp::Node
 
   double_t th_radius_{};
   double_t is_radius_{};
+
+  double_t drag_factor_{};
+  double_t lambda_{};
+  double_t ICR_x_{};
   
   //double_t th_linear_speed_left{};
   //double_t th_linear_speed_rith{};
@@ -398,6 +412,10 @@ class Skid_Steering : public rclcpp::Node
     //min_voltage_        = 11.15;
     slip_               = 0.0; // real time measured slip
     //motor_limit_        = 0.98;
+    drag_factor_          = 1.0;
+    lambda_               = 0.0;
+    ICR_x_                = 0.0;
+
 
     RCLCPP_INFO(this->get_logger(), "Init values: ");
     RCLCPP_INFO(this->get_logger(), "Kv_left: %f; Kv_right: %f", this->get_parameter("Kv_left").as_double(), this->get_parameter("Kv_right").as_double());
@@ -670,7 +688,9 @@ class Skid_Steering : public rclcpp::Node
 
   double_t th_veh_linear_speed(void)
   {
-    return (th_Vx_l + th_Vx_r)/ (2*  this->get_parameter("Drag_factor").as_double() );
+    //return (th_Vx_l + th_Vx_r)/ (2*  this->get_parameter("Drag_factor").as_double() );
+    //return (th_Vx_l + th_Vx_r)/ (2*  this->calculate_drag_factor(lambda_) );
+    return (th_Vx_l + th_Vx_r)/ (2*  drag_factor_ );
   }
 
   double_t th_veh_angular_speed(void)
@@ -686,7 +706,9 @@ class Skid_Steering : public rclcpp::Node
 
     // Thereofre  wz = (-vl + vr)/(2*B*ICR_x); where ICR_x is related to the sleepage, and B is the track width
     // see equations 46 and 47
-    return (th_Vx_r - th_Vx_l)/(2* this->get_parameter("Drag_factor").as_double()* this->get_parameter("Track_width").as_double() *this->get_parameter("ICR_x").as_double()); // ToDo change for a lookup table
+    //return (th_Vx_r - th_Vx_l)/(2* this->get_parameter("Drag_factor").as_double()* this->get_parameter("Track_width").as_double() *this->get_parameter("ICR_x").as_double()); // ToDo change for a lookup table
+    //return (th_Vx_r - th_Vx_l)/(2* this->calculate_drag_factor(lambda_)*this->get_parameter("Track_width").as_double() *this->calculate_ICR_x_factor(lambda_)); // ToDo change for a lookup table
+    return (th_Vx_r - th_Vx_l)/(2*drag_factor_*this->get_parameter("Track_width").as_double() *ICR_x_); // ToDo change for a lookup table
   }
   
   void set_speed_and_radious_skid(double_t linear_speed, double_t radious)
@@ -879,6 +901,18 @@ class Skid_Steering : public rclcpp::Node
 
     th_Vx_l = rpm2speed_left (th_motor_rpm_left_);
     th_Vx_r = rpm2speed_right(th_motor_rpm_right_);
+    if(th_Vx_r == th_Vx_l)
+    {
+      lambda_ = 250;
+    }else
+    {
+      lambda_ = (th_Vx_l + th_Vx_r)/(th_Vx_r - th_Vx_l);
+    }
+    drag_factor_ = this->calculate_drag_factor(lambda_);
+    ICR_x_       = this->calculate_ICR_x_factor(lambda_);
+    auto message = std_msgs::msg::Float64MultiArray();
+    message.data = {lambda_, drag_factor_, ICR_x_};
+    this->lambda_co_pub_->publish(message);
 
     this->th_Vl_pub_->publish(std_msgs::build<std_msgs::msg::Float64>().data(th_Vx_l));
     this->th_Vr_pub_->publish(std_msgs::build<std_msgs::msg::Float64>().data(th_Vx_r));
@@ -889,7 +923,7 @@ class Skid_Steering : public rclcpp::Node
     this->th_w_pub_->publish(std_msgs::build<std_msgs::msg::Float64>().data(th_w_));
 
     //th_curvature_ = th_curvature(); FixME: not used, erase the function or do it differntly
-    if(fabs(th_w_) > 0.00001)
+    if(fabs(th_w_) < 0.00001)
     {
       th_radius_    = 999999.9;
     }
@@ -899,10 +933,10 @@ class Skid_Steering : public rclcpp::Node
       th_radius_    = th_Vx_/th_w_;
     }
     th_curvature_ = 1000/th_radius_;
+    RCLCPP_INFO(this->get_logger(),"th_Vx_: %f; th_w_: %f; th_radius_: %f",th_Vx_,th_w_,th_radius_);
 
     this->th_curvature_pub_->publish(std_msgs::build<std_msgs::msg::Float64>().data(th_curvature_));
     this->th_radius_pub_   ->publish(std_msgs::build<std_msgs::msg::Float64>().data(th_radius_)   );
-
   }
 
   void vfr_callback( const mavros_msgs::msg::VfrHud msg)
@@ -1026,6 +1060,38 @@ class Skid_Steering : public rclcpp::Node
   //  RCLCPP_INFO(this->get_logger(), "[set_mode_response_received_callback] sesult arrived with success: %d, reason: '%s'. ", result->results[0].successful, result->results[0].reason.c_str());
   //}
 
+  double_t calculate_drag_factor(double_t lambda)
+  {
+    // function y = a + b/(c + sqrt(abs(x)));
+    double_t a = 1.2553;
+    double_t b = -1.0134;
+    double_t c =  0.74701;
+    double_t drag_factor = a + b/(c + sqrt(fabs(lambda)));
+    return drag_factor;
+  }
+
+   double_t calculate_ICR_x_factor(double_t lambda)
+  {
+    // function y = a + b/(c + sqrt(abs(x)));
+    double_t a = -5.9151;
+    double_t b = 27.4347;
+    double_t c =  0.012515;
+    double_t ICR_x_factor = a + b/(c + sqrt(fabs(lambda)));
+    return ICR_x_factor;
+  }
+
+  double_t get_lambda(void)
+  {
+    return lambda_;
+  }
+  double_t get_drag_factor(void)
+  {
+    return drag_factor_;
+  }
+  double_t get_ICR_x(void)
+  {
+    return ICR_x_;
+  }
 
   std::string const & to_string(int _type)
   {

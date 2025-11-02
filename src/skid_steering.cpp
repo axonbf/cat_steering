@@ -88,7 +88,7 @@ class Skid_Steering : public rclcpp::Node
     param_desc.description = "Minimum turning radius which in theory could be almost 0, but for better handling we canuse 1cm";
     this->declare_parameter("Min_radious", 0.01, param_desc); // min_radius_ = 0.01;
     param_desc.description = "Max curvater. Curvature = 1000/radious. Where radious is in [m]. This is useful since we can start with cero curvature which is straight line.";
-    this->declare_parameter("Max_curvature", 100000.0, param_desc);  // max_curvature_ = 100000; // 1000/radious
+    this->declare_parameter("Max_curvature", 10000.0, param_desc);  // max_curvature_ = 10000;-> radious = 1000/100000 = 0.01m;
 
     auto cmd_vel_callback =
     [this](geometry_msgs::msg::Twist msg) -> void{
@@ -102,8 +102,12 @@ class Skid_Steering : public rclcpp::Node
             // from RC_In to Servo remapping ->  RC(1050 - 1950) Servo(1100 - 1950)
             // y = m*x + c; if x = 1500; y = 1500; 
 
-            //set_differential_steering_skid(msg.linear.x*max_linear_speed_, msg.angular.z*max_angular_speed_); 
-            set_speed_and_curvature_skid(msg.linear.x*max_linear_speed_, msg.angular.z*max_curvature_); 
+            set_differential_steering_skid(msg.linear.x*max_linear_speed_, msg.angular.z*max_angular_speed_); 
+            //set_differential_steering_skid(msg.linear.x, msg.angular.z); 
+
+            // the next one has to be careful, since we should start with the maximum radious, so the minimum curvature
+            // as we move the stick to the sides, the curvature should reduce to the minimum radious, which is the maximum curvature
+            //set_speed_and_curvature_skid(msg.linear.x*max_linear_speed_, msg.angular.z*max_curvature_); // max curvature is 10000 which corresponds to 10cm radious 
           }
           if(str_mode == 1){ //gamepad paddle
             uint16_t rc_left  = (uint16_t)((fabs(gamepad.axes[1])<0.01 ? 0 : gamepad.axes[1])*450 + 1500);
@@ -257,8 +261,9 @@ class Skid_Steering : public rclcpp::Node
     double_t th_veh_linear_speed(void);
     double_t th_veh_angular_speed(void);
     void     set_differential_steering_skid(double_t linear_speed, double_t angular_speed);
-    void         set_speed_and_radious_skid(double_t linear_speed, double_t radious);
-    void         set_speed_and_curvature_skid(double_t linear_speed, double_t curvature);
+    void     set_speed_and_radious_skid(double_t linear_speed, double_t radious);
+    void     set_speed_and_curvature_skid(double_t linear_speed, double_t curvature);
+    //void     set_speed_and_angular_speed_skid(double_t linear_speed, double_t angular_speed);
     uint16_t left_speed_2_rc(double_t left_speed);
     uint16_t rith_speed_2_rc(double_t righ_speed);
 
@@ -356,6 +361,8 @@ class Skid_Steering : public rclcpp::Node
   float_t max_linear_speed_ {};
   float_t max_angular_speed_{}; 
   float_t min_radius_{};
+  float_t max_radius_{};
+  float_t min_curvature_{};
   float_t max_curvature_{};
 
   float_t th_Vx_l{};
@@ -423,9 +430,13 @@ class Skid_Steering : public rclcpp::Node
                           > this->get_parameter("Kv_right").as_double() 
                           ? this->get_parameter("Kv_right").as_double()*this->get_parameter("Min_voltage").as_double() /60*( (1-this->get_parameter("Th_slip").as_double())* this->get_parameter("Prop_p").as_double() ) 
                           : this->get_parameter("Kv_left").as_double()* this->get_parameter("Min_voltage").as_double() /60*(  (1-this->get_parameter("Th_slip").as_double())* this->get_parameter("Prop_p").as_double() ));
-    max_angular_speed_  = 2*max_linear_speed_/this->get_parameter("Track_width").as_double() ; // 2*Vx/radius FixME, I am producing up to 5 times the linear speed
-    min_radius_         = 0.05; // [m];
+    //max_angular_speed_  = 2*max_linear_speed_/this->get_parameter("Track_width").as_double() ; // 2*Vx/radius FixME, I am producing up to 5 times the linear speed
+    //max_angular_speed_  = max_linear_speed_/this->get_parameter("Track_width").as_double() ; // this aligns better with the measured output of right and left 
+    max_angular_speed_  = 4.0; // this aligns better with the measured output of right and left, but it doesnt make sense, since when left arrives 1, increasing right more, will not align with the thearetical measurement
+    min_radius_         = 0.05; // [m] 5 cm;
     max_curvature_      = 1000/min_radius_; // [1/km]
+    max_radius_         = 10000; // [m] 10 km; 
+    min_curvature_      = 1000/max_radius_; // [1/km]
   }
 
   double_t servo2percent_left (uint16_t rc_in_left)
@@ -719,9 +730,19 @@ class Skid_Steering : public rclcpp::Node
 
   void set_speed_and_curvature_skid(double_t linear_speed, double_t curvature)
   {
-    double_t radious = 1000/curvature;
-    double_t angular_speed = linear_speed/radious;
-    set_differential_steering_skid(linear_speed, angular_speed);
+    double_t radius{};
+    double_t angular_speed{};
+    if(fabs(curvature) < 0.1){
+      angular_speed = 0.0;
+    }else{
+      radius = 1000/curvature;
+      if(fabs(linear_speed) < 0.01)
+      {
+        linear_speed = 0.01; 
+      }
+      angular_speed = linear_speed/radius;
+    }
+    set_differential_steering_skid(linear_speed, (angular_speed/180*M_PI) );
   }
 
   void set_differential_steering_skid(double_t desired_linear_speed, double_t desired_angular_speed)
@@ -782,6 +803,7 @@ class Skid_Steering : public rclcpp::Node
     rcOverride.channels[LEFT] = rc_left;
     rcOverride.channels[RIGHT] = rc_right;
 
+    RCLCPP_INFO(this->get_logger(), "[set_differential_skid_steering]: desired speed: %f; desired angular speed: %f",desired_linear_speed,desired_angular_speed);
     RCLCPP_INFO(this->get_logger(), "[raw_servo_callback]:             Readed  Servo_left: %d; Servo_right: %d,   is_speed_left: %f;   is_speed_right: %f",servo_raw_left, servo_raw_right,        th_Vx_l,         th_Vx_r);
     RCLCPP_INFO(this->get_logger(), "[set_differential_steering_skid]: Desired    RC_left: %d;    RC_right: %d, soll_speed_left: %f; soll_speed_right: %f",       rc_left,        rc_right, new_speed_left, new_speed_right);
     this->rc_override_pub_->publish(rcOverride);
@@ -901,12 +923,24 @@ class Skid_Steering : public rclcpp::Node
 
     th_Vx_l = rpm2speed_left (th_motor_rpm_left_);
     th_Vx_r = rpm2speed_right(th_motor_rpm_right_);
-    if(th_Vx_r == th_Vx_l)
+
+    // lambda:
+    // 12 fits very good since the max yaw is 18 deg/s, but 15 goes to 1 IRC_x and 1 drag factor
+    // given less than 0.2 m/s per motor is very difficult to control and wanting to make a radious of 100m with 0.2 m/s
+    // the angular speed is 0.002 and the delta between right and left is 0.001;
+    double_t max_lambda = 15; 
+    if(fabs(th_Vx_r - th_Vx_l) < 0.001) 
     {
-      lambda_ = 250;
+      lambda_ = max_lambda;
     }else
     {
+
       lambda_ = (th_Vx_l + th_Vx_r)/(th_Vx_r - th_Vx_l);
+      if(fabs(lambda_) > max_lambda) {
+        RCLCPP_INFO(this->get_logger(),"^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^6lambda: %f, Vl: %f; Vr: %f",lambda_,th_Vx_l,th_Vx_r);
+      }
+      if(lambda_ > max_lambda) lambda_ = max_lambda;
+      if(lambda_ < -max_lambda) lambda_ = -max_lambda;
     }
     drag_factor_ = this->calculate_drag_factor(lambda_);
     ICR_x_       = this->calculate_ICR_x_factor(lambda_);
@@ -923,15 +957,15 @@ class Skid_Steering : public rclcpp::Node
     this->th_w_pub_->publish(std_msgs::build<std_msgs::msg::Float64>().data(th_w_));
 
     //th_curvature_ = th_curvature(); FixME: not used, erase the function or do it differntly
-    if(fabs(th_w_) < 0.00001)
-    {
-      th_radius_    = 999999.9;
-    }
-    else
-    {
+    //if(fabs(th_w_) < 0.001) // if I want a radious of 100 @ Vx = 0.1 m/s then w should be 0.001;
+    //{
+    //  th_radius_    = 100;
+    //}
+    //else
+    //{
       // v = w*r
       th_radius_    = th_Vx_/th_w_;
-    }
+    //}
     th_curvature_ = 1000/th_radius_;
     RCLCPP_INFO(this->get_logger(),"th_Vx_: %f; th_w_: %f; th_radius_: %f",th_Vx_,th_w_,th_radius_);
 
@@ -1067,6 +1101,9 @@ class Skid_Steering : public rclcpp::Node
     double_t b = -1.0134;
     double_t c =  0.74701;
     double_t drag_factor = a + b/(c + sqrt(fabs(lambda)));
+    // the max yaw speed we masured was 18 deg/s  which is 0.314 rad/s; and that is limited by the convination of 
+    // drag_factor above 0.045 and ICR_x below 250;
+    if(drag_factor < 0.05) drag_factor = 0.05; // to avoid div by zero
     return drag_factor;
   }
 
@@ -1077,6 +1114,9 @@ class Skid_Steering : public rclcpp::Node
     double_t b = 27.4347;
     double_t c =  0.012515;
     double_t ICR_x_factor = a + b/(c + sqrt(fabs(lambda)));
+    // the max yaw speed we masured was 18 deg/s  which is 0.314 rad/s; and that is limited by the convination of 
+    // drag_factor above 0.045 and ICR_x below 250;
+    if(ICR_x_factor > 250) ICR_x_factor = 250;
     return ICR_x_factor;
   }
 
